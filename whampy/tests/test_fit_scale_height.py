@@ -4,6 +4,11 @@ from ..skySurvey import SkySurvey
 from ..skySurvey import directory
 
 from ..scaleHeight import fit_scale_heights
+from ._network import bayestar_web_available, BAYESTAR_WEB_REASON
+
+# The data for this module are dereddened with the Bayestar web query at import time
+if not bayestar_web_available():
+    pytest.skip(BAYESTAR_WEB_REASON, allow_module_level = True)
 
 from dustmaps.bayestar import BayestarWebQuery
 # Set up the random number generator

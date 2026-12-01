@@ -13,23 +13,25 @@ permissions:
 jobs:
   test:
     name: py${{ matrix.python-version }}${{ matrix.numpy && format(' / numpy{0}', matrix.numpy) || '' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.9", "3.11", "3.13", "3.14"]
         include:
           # oldest supported end: numpy 1.x
+          # (Python 3.9 is not available on runners newer than ubuntu-24.04)
           - python-version: "3.9"
             numpy: "<2"
+            os: ubuntu-24.04
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         # full history and tags so setuptools_scm can work out the version
         fetch-depth: 0
     - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v7
       with:
         python-version: ${{ matrix.python-version }}
     - name: Install
