@@ -13,7 +13,13 @@ readme = { file = "README.rst", content-type = "text/x-rst" }
 license = "BSD-3-Clause"
 license-files = ["LICENSE.rst"]
 dependencies = ["astropy","numpy","matplotlib","scipy","seaborn","pandas"]
+authors = [{ name = "DK (Dhanesh Krishnarao)" }]
 dynamic = ["version"]
+
+[project.urls]
+Homepage = "https://github.com/Deech08/whampy"
+Documentation = "https://whampy.readthedocs.io"
+Issues = "https://github.com/Deech08/whampy/issues"
 
 [project.optional-dependencies]
 all = [
