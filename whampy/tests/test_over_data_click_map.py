@@ -15,7 +15,7 @@ survey = SkySurvey()
 
 BASELINE_DIR = 'baseline'
 
-@pytest.mark.mpl_image_compare(baseline_dir=BASELINE_DIR, tolerance = 20)
+@pytest.mark.mpl_image_compare(baseline_dir=BASELINE_DIR, tolerance = 20, remove_text = True)
 def test_basic_click_event_over():
     """
     Test click map with sample click event on SkySurvey over
@@ -31,7 +31,7 @@ def test_basic_click_event_over():
     click_map.on_click(event)
     return plt.gcf()
 
-@pytest.mark.mpl_image_compare(baseline_dir=BASELINE_DIR, tolerance = 20)
+@pytest.mark.mpl_image_compare(baseline_dir=BASELINE_DIR, tolerance = 20, remove_text = True)
 def test_basic_click_event_over_notsharey():
     """
     Test click map with sample click event on SkySurvey over
@@ -47,7 +47,7 @@ def test_basic_click_event_over_notsharey():
     click_map.on_click(event)
     return plt.gcf()
 
-@pytest.mark.mpl_image_compare(baseline_dir=BASELINE_DIR, tolerance = 20)
+@pytest.mark.mpl_image_compare(baseline_dir=BASELINE_DIR, tolerance = 20, remove_text = True)
 def test_str_click_event_over():
     """
     Test click map with sample click event on string load over
@@ -65,7 +65,7 @@ def test_str_click_event_over():
     click_map.on_click(event)
     return plt.gcf()
 
-@pytest.mark.mpl_image_compare(baseline_dir=BASELINE_DIR, tolerance=20)
+@pytest.mark.mpl_image_compare(baseline_dir=BASELINE_DIR, tolerance = 20, remove_text = True)
 def test_cube_click_event_over():
     """
     Test click map with sample click event on string load over
@@ -86,7 +86,7 @@ def test_cube_click_event_over():
     click_map.on_click(event)
     return plt.gcf()
 
-@pytest.mark.mpl_image_compare(baseline_dir=BASELINE_DIR, tolerance=20)
+@pytest.mark.mpl_image_compare(baseline_dir=BASELINE_DIR, tolerance = 20, remove_text = True)
 def test_wcs_click_event_over():
     """
     Ensure click map works with wcs axes
@@ -109,7 +109,7 @@ def test_wcs_click_event_over():
     click_map.on_click(event)
     return plt.gcf()
 
-@pytest.mark.mpl_image_compare(baseline_dir=BASELINE_DIR, tolerance=20)
+@pytest.mark.mpl_image_compare(baseline_dir=BASELINE_DIR, tolerance = 20, remove_text = True)
 def test_cube_click_event_over_radius_deg():
     """
     Test click map with sample click event on string load over with radius quantity
@@ -130,7 +130,7 @@ def test_cube_click_event_over_radius_deg():
     click_map.on_click(event)
     return plt.gcf()
 
-@pytest.mark.mpl_image_compare(baseline_dir=BASELINE_DIR, tolerance=20)
+@pytest.mark.mpl_image_compare(baseline_dir=BASELINE_DIR, tolerance = 20, remove_text = True)
 def test_cube_click_event_over_radius_none():
     """
     Test click map with sample click event on string load over with radius not set

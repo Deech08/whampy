@@ -48,4 +48,6 @@ jobs:
         pip freeze
         # run against the installed package, not the source tree
         mkdir -p .tmp && cd .tmp
-        pytest --pyargs whampy --cov whampy
+        # image comparisons (--mpl) only on the numpy 2 jobs: the baselines are made with
+        # current matplotlib / spectral-cube / regions and differ on the oldest stack
+        pytest --pyargs whampy --cov whampy ${{ !matrix.numpy && '--mpl' || '' }}
