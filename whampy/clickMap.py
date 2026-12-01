@@ -5,12 +5,12 @@ import matplotlib.pyplot as plt
 
 try:
     from spectral_cube import SpectralCube
-except ModuleNotFoundError:
+except ImportError:
     # Error handling
     pass
 try:
     import cartopy.crs as ccrs
-except ModuleNotFoundError:
+except ImportError:
     # Error handling
     pass
 
@@ -19,7 +19,7 @@ from astropy.coordinates import Angle
 
 try:
     from regions import Regions
-except ModuleNotFoundError:
+except ImportError:
     #Error handling
     pass
 

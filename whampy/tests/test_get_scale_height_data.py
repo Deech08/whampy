@@ -2,6 +2,7 @@ import pytest
 import numpy as np
 from ..skySurvey import SkySurvey
 from ..skySurvey import directory
+from ._network import requires_bayestar_web
 # Set up the random number generator
 np.random.seed(1234)
 
@@ -79,6 +80,7 @@ def test_bad_track():
     else:
         assert False
 
+@requires_bayestar_web
 def test_pandas_dataframe():
     """
     ensure returning pandas dataframe works for both dereddened and raw data
@@ -109,6 +111,7 @@ def test_longitude_mask_width():
 
     assert np.allclose(df["INTEN"][masks[0]], df2["INTEN"][masks[0]], equal_nan = True)
 
+@requires_bayestar_web
 def test_longitude_step_size():
     """
     ensure step size works
@@ -140,6 +143,7 @@ def test_add_kinematic():
 
     assert np.allclose(df["INTEN"], df2["INTEN"], equal_nan = True)
 
+@requires_bayestar_web
 def test_deredden_web():
     """
     Ensure deredden works using BayestarWebQuery

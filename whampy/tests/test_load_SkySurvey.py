@@ -44,6 +44,13 @@ def test_load_sii():
 
 survey = SkySurvey()
 
+# The full-survey IDL save file is ~70 MB and is not shipped in the sdist/wheel
+import os.path
+_idl_survey_file = os.path.join(directory, "data/wham-ss-DR1-v161116-170912.sav")
+needs_idl_survey_file = pytest.mark.skipif(not os.path.isfile(_idl_survey_file),
+    reason = "IDL save file of the survey is not included in installed packages")
+
+@needs_idl_survey_file
 def test_idlsav_load():
     import os.path
     """
@@ -53,6 +60,7 @@ def test_idlsav_load():
     survey_idl = SkySurvey(filename = filename)
     assert survey["DATA"].unit == u.R * u.s / u.km
 
+@needs_idl_survey_file
 def test_idlsav_load_varerror():
     import os.path
     """

@@ -4,26 +4,34 @@ from astropy import units as u
 import numpy as np 
 import matplotlib.pyplot as plt
 from scipy import interpolate
+from functools import partial
 
+from astropy.table import dstack
 from astropy.coordinates import SkyCoord
 from astropy.coordinates import Angle
 
 try:
     from extinction import fm07 as extinction_law
-except ModuleNotFoundError:
+except ImportError:
     # Error handling
     pass
 try:
     from dustmaps.marshall import MarshallQuery
     from dustmaps.bayestar import BayestarQuery
     from dustmaps.bayestar import BayestarWebQuery
-except ModuleNotFoundError:
+except ImportError:
     # Error handling
     pass
+try:
+    # DECaPS maps are only available in newer versions of dustmaps
+    from dustmaps.decaps import DECaPSQueryLite, DECaPSQuery
+    _decaps_classes = (DECaPSQueryLite, DECaPSQuery)
+except ImportError:
+    _decaps_classes = ()
 
 try:
     import statsmodels.api as sm
-except ModuleNotFoundError:
+except ImportError:
     # Error handling
     pass
 
@@ -32,9 +40,16 @@ from scipy import stats
 
 import seaborn as sns
 pal = sns.color_palette("colorblind")
-from seaborn.algorithms import bootstrap
+from seaborn.algorithms import bootstrap as sea_bootstrap
 
 import pandas as pd
+
+
+def _native(column):
+    # pandas needs native byte order; FITS data are big-endian.
+    # ndarray.newbyteorder was removed in numpy 2.0
+    arr = np.asarray(column)
+    return arr.astype(arr.dtype.newbyteorder("="))
 
 
 def kinematic_distance_flat(l, v, R_sun = 8.12 * u.kpc, v_sun = 220 * u.km/u.s):
@@ -44,12 +59,31 @@ def kinematic_distance_flat(l, v, R_sun = 8.12 * u.kpc, v_sun = 220 * u.km/u.s):
     
     return term1 + term2, term1 - term2
 
+def _get_healpix(nside = 1024):
+    # astropy_healpix is an optional dependency, only needed for healpix sampling of dustmaps
+    try:
+        from astropy_healpix import HEALPix
+    except ImportError:
+        raise ImportError("astropy_healpix is required for healpix sampling of dustmaps "
+                          "(healpix_sample_dustmaps = True, or DECaPS dustmaps)")
+    return HEALPix(nside = nside, order = 'nested', frame = "galactic")
+
+
+def get_hp(coord, hp = None):
+    # print("Getting healpix coordinates...")
+
+    inds_in_coord = hp.cone_search_skycoord(coord, 0.5*u.deg)
+    coords_list = hp.healpix_to_skycoord(inds_in_coord)
+
+    return coords_list
 
 def get_scale_height_data(data, track = None, deredden = False, 
                           return_pandas_dataframe = False, 
                           longitude_mask_width = None, 
                           step_size = None, R_sun = None, v_sun = None, 
-                          closer = False, add_kinematic_distance = False, **kwargs):
+                          closer = False, add_kinematic_distance = False, 
+                          auto_backup_bayestar = False, healpix_sample_dustmaps = None, pool = None,
+                          **kwargs):
     """
     Return data needed for scale height analysis
     
@@ -80,6 +114,17 @@ def get_scale_height_data(data, track = None, deredden = False,
     add_kinematic_distance: `bool`, optional, must be keyword
         if True, adds in kinematic distances using a flat rotation curve 
         where no parallax ones available
+    auto_backup_bayestar: `bool`, `dustmaps.bayestar.BayestarQuery`, optional, must be keyword
+        if True (or a BayestarQuery), will automatically use bayestar for coordinates where 
+        the DECaPS dustmap does not cover. Only works if using decaps
+    healpix_sample_dustmaps: `bool`, optional, must be keyword
+        if True, use healpix sampling of dustmaps with DECaPS or bayestar: the dustmap is sampled 
+        within 0.5 deg of each pointing and "Av" and "INTEN_DERED" have shape (N, 3) with the 
+        (16, 50, 84) percentiles. Requires astropy_healpix.
+        if False, the dustmap is queried only at the pointing centers ("Av" and "INTEN_DERED" are 1D)
+        if None (default), healpix sampling is used for DECaPS but not for bayestar
+    pool: `multiprocessing.pool`
+        if given, uses multiprocessing for coordinate mapping with healpix
 
     **kwargs: `dict`
         keywords passed to data.get_spiral_slice if track is provided
@@ -154,18 +199,10 @@ def get_scale_height_data(data, track = None, deredden = False,
         distances = distance_interpolator(Angle(data["GAL-LON"].data*u.deg).wrap_at(wrap_at))
         coordinates = data.get_SkyCoord(distance = distances * u.kpc)
 
+        is_bayestar = (deredden.__class__ is BayestarQuery) | (deredden.__class__ is BayestarWebQuery)
+        is_decaps = deredden.__class__ in _decaps_classes
 
-        if (deredden.__class__ is BayestarQuery) | (deredden.__class__ is BayestarWebQuery):
-            Av_bayestar = 2.742 * deredden(coordinates)
-            wave_ha = np.array([6562.8])
-            A_V_to_A_ha = extinction_law(wave_ha, 1.)
-            data["DISTANCE"] = distances * u.kpc
-            data["Z"] = data["DISTANCE"] * data["tan(b)"]
-            data["Av"] = Av_bayestar
-            data["INTEN_DERED"] = data["INTEN"][:]
-            data["INTEN_DERED"][~np.isnan(Av_bayestar)] = \
-                    data["INTEN"][~np.isnan(Av_bayestar)] * 10**(0.4 * A_V_to_A_ha  * Av_bayestar[~np.isnan(Av_bayestar)])
-        else:
+        if deredden.__class__ is MarshallQuery:
 
             
             # Get A_Ks
@@ -180,6 +217,74 @@ def get_scale_height_data(data, track = None, deredden = False,
             data["INTEN_DERED"] = data["INTEN"][:]
             data["INTEN_DERED"][~np.isnan(AKs)] = \
                     data["INTEN"][~np.isnan(AKs)] * 10**(0.4 * A_V_to_A_ha * A_KS_to_A_v * AKs[~np.isnan(AKs)])
+
+        elif is_bayestar | is_decaps:
+
+            if healpix_sample_dustmaps is None:
+                healpix_sample_dustmaps = bool(is_decaps)
+
+            # Which coordinates use the primary dustmap (rather than the bayestar backup)
+            use_primary = np.ones(len(coordinates), dtype = bool)
+            bayestar = None
+            if is_decaps:
+                if auto_backup_bayestar.__class__ is bool:
+                    if auto_backup_bayestar:
+                        print("Loading Bayestar Query as backup")
+                        bayestar = BayestarQuery()
+                elif hasattr(auto_backup_bayestar, "query"):
+                    bayestar = auto_backup_bayestar
+                if bayestar is not None:
+                    # DECaPS footprint
+                    use_primary = coordinates.l > 239*u.deg
+                    use_primary |= coordinates.l < 6*u.deg
+                    use_primary &= np.abs(coordinates.b) < 10*u.deg
+                    use_primary = np.asarray(use_primary)
+
+            def apply_deredden(coords, primary, deredden = deredden, bayestar = bayestar, 
+                               is_decaps = is_decaps):
+                # Returns Av
+                if not primary:
+                    return 2.742 * bayestar(coords)
+                elif is_decaps:
+                    return 3.32 * deredden(coords)
+                else:
+                    return 2.742 * deredden(coords)
+
+            wave_ha = np.array([6562.8])
+            A_V_to_A_ha = extinction_law(wave_ha, 1.)
+            data["DISTANCE"] = distances * u.kpc
+            data["Z"] = data["DISTANCE"] * data["tan(b)"]
+
+            if healpix_sample_dustmaps:
+                get_hp_here = partial(get_hp, hp = _get_healpix(nside = 1024))
+                if pool is None:
+                    coord_list = [*map(get_hp_here, coordinates)]
+                else:
+                    coord_list = pool.map(get_hp_here, coordinates)
+
+                Av_grid = [apply_deredden(coords, primary) 
+                           for (coords, primary) in zip(coord_list, use_primary)]
+
+                pp = partial(np.nanpercentile, q = (16,50,84))
+                data["Av"] = [*map(pp, Av_grid)]
+                data["INTEN_DERED"] = data["INTEN"][:,None] * np.array([1,1,1])
+                data["INTEN_DERED"] = \
+                        data["INTEN"][:,None] * 10**(0.4 * A_V_to_A_ha  * data["Av"])
+                # nan check
+                nan_row_mask = np.all(np.isnan(data["INTEN_DERED"]), axis = 1)
+                data["INTEN_DERED"][nan_row_mask,1] = data["INTEN"][nan_row_mask]
+            else:
+                # Query only at the pointing centers
+                Av = np.full(len(coordinates), np.nan)
+                if use_primary.any():
+                    Av[use_primary] = apply_deredden(coordinates[use_primary], True)
+                if (~use_primary).any():
+                    Av[~use_primary] = apply_deredden(coordinates[~use_primary], False)
+
+                data["Av"] = Av
+                data["INTEN_DERED"] = data["INTEN"][:]
+                data["INTEN_DERED"][~np.isnan(Av)] = \
+                        data["INTEN"][~np.isnan(Av)] * 10**(0.4 * A_V_to_A_ha  * Av[~np.isnan(Av)])
     
     if not longitude_mask_width is None:
         if not isinstance(longitude_mask_width, u.Quantity):
@@ -205,31 +310,33 @@ def get_scale_height_data(data, track = None, deredden = False,
     
     
     if return_pandas_dataframe:
-        try:
-            df = pd.DataFrame({
-                "INTEN":data["INTEN"].byteswap().newbyteorder(), 
-                "INTEN_DERED":data["INTEN_DERED"].byteswap().newbyteorder(),
-                "tan(b)":data["tan(b)"].byteswap().newbyteorder(),
-                "GAL-LON":data["GAL-LON"].byteswap().newbyteorder(),
-                "GAL-LAT":data["GAL-LAT"].byteswap().newbyteorder(),
-                "Av":data["Av"].byteswap().newbyteorder(),
-                "DISTANCE":data["DISTANCE"],
-                "Z":data["Z"]
-            })
-        except KeyError:
-            df = pd.DataFrame({
-                "INTEN":data["INTEN"].byteswap().newbyteorder(), 
-                "tan(b)":data["tan(b)"].byteswap().newbyteorder(),
-                "GAL-LON":data["GAL-LON"].byteswap().newbyteorder(),
-                "GAL-LAT":data["GAL-LAT"].byteswap().newbyteorder(),
-            })
+        df_dict = {
+            "INTEN":_native(data["INTEN"]), 
+            "tan(b)":_native(data["tan(b)"]),
+            "GAL-LON":_native(data["GAL-LON"]),
+            "GAL-LAT":_native(data["GAL-LAT"]),
+        }
+        if "INTEN_DERED" in data.colnames:
+            for key in ["INTEN_DERED", "Av"]:
+                values = _native(data[key])
+                if values.ndim == 2:
+                    # healpix sampled dustmaps: (16, 50, 84) percentiles
+                    df_dict["{}_16".format(key)] = values[:,0]
+                    df_dict[key] = values[:,1]
+                    df_dict["{}_84".format(key)] = values[:,2]
+                else:
+                    df_dict[key] = values
+            df_dict["DISTANCE"] = data["DISTANCE"]
+            df_dict["Z"] = data["Z"]
+        df = pd.DataFrame(df_dict)
         if longitude_mask_width is None:
             return data, df
         else:
             return data, df, masks
-    else:
+    elif longitude_mask_width is None:
         return data
-
+    else:
+        return data, masks
 
 def fit_scale_heights(data, masks, min_lat = None, max_lat = None, 
     deredden = False, fig_names = None, return_smoothed = False, 
@@ -304,13 +411,17 @@ def fit_scale_heights(data, masks, min_lat = None, max_lat = None,
     for ell2 in range(len(masks)):
         xx = data["tan(b)"][masks[ell2]]
         yy = np.log(data["INTEN"][masks[ell2]])
-        nan_mask = np.isnan(yy)
-        nan_mask |= np.isinf(yy)
+        nan_mask = ~np.isfinite(yy)
+        # nan_mask |= np.isinf(yy)
         
         if deredden:
             zz = np.log(data["INTEN_DERED"][masks[ell2]])
-            nan_mask_z = np.isnan(zz)
-            nan_mask_z |= np.isinf(zz)
+            if zz.ndim == 1:
+                # single valued dereddening (no healpix sampling of dustmaps):
+                # use the same value for the (16, 50, 84) percentile columns
+                zz = np.repeat(np.asarray(zz)[:,None], 3, axis = 1)
+            nan_mask_z = ~np.isfinite(zz[:,1])
+            # nan_mask_z |= np.isinf(zz)
 
         median_longitude.append(np.median(data["GAL-LON"][masks[ell2]]))
         if deredden:
@@ -331,11 +442,10 @@ def fit_scale_heights(data, masks, min_lat = None, max_lat = None,
                                                    xx[(xx > y_min) & (xx < y_max) & ~nan_mask])
             siegel_result_neg = slope_estimator(yy[(xx < -y_min) & (xx > -y_max) & ~nan_mask],
                                                    xx[(xx < -y_min) & (xx > -y_max) & ~nan_mask])
-            
             if deredden:
-                siegel_result_pos_dr = slope_estimator(zz[(xx > y_min) & (xx < y_max) & ~nan_mask_z],
+                siegel_result_pos_dr = slope_estimator(zz[(xx > y_min) & (xx < y_max) & ~nan_mask_z, 1],
                                                        xx[(xx > y_min) & (xx < y_max) & ~nan_mask_z])
-                siegel_result_neg_dr = slope_estimator(zz[(xx < -y_min) & (xx > -y_max) & ~nan_mask_z],
+                siegel_result_neg_dr = slope_estimator(zz[(xx < -y_min) & (xx > -y_max) & ~nan_mask_z, 1],
                                                        xx[(xx < -y_min) & (xx > -y_max) & ~nan_mask_z])
 
             slopes_pos.append(siegel_result_pos[0])
@@ -369,7 +479,7 @@ def fit_scale_heights(data, masks, min_lat = None, max_lat = None,
                            alpha = 0.8)
                 if deredden:
                     ax.scatter(xx, 
-                               zz, 
+                               zz[:,1], 
                                color ="grey", 
                                alpha = 0.8)
 
@@ -445,9 +555,7 @@ def fit_scale_heights(data, masks, min_lat = None, max_lat = None,
             xx_pos = xx[(xx > y_min) & (xx < y_max) & ~nan_mask]
             yy_neg = yy[(xx < -y_min) & (xx > -y_max) & ~nan_mask]
             xx_neg = xx[(xx < -y_min) & (xx > -y_max) & ~nan_mask]
-            
-            if ((len(yy_pos) < 5) | (len(yy_neg) < 5)) | ~bootstrap:
-                
+            if np.logical_or(((len(yy_pos) < 5) | (len(yy_neg) < 5)),not bootstrap):
                 if ((len(yy_pos) < 3) | (len(yy_neg) < 3) | (len(xx_pos) < 3)):
                     slopes_pos.append(np.nan)
                     slopes_neg.append(np.nan)
@@ -473,14 +581,127 @@ def fit_scale_heights(data, masks, min_lat = None, max_lat = None,
                     intercept_neg.append(res_neg.params[0])
                     intercept_pos_err.append(res_pos.bse[0])
                     intercept_neg_err.append(res_neg.bse[0])
+
+                if deredden:
+                    zz_dr_pos = zz[(xx > y_min) & (xx < y_max) & ~nan_mask_z,:]
+                    xx_dr_pos = xx[(xx > y_min) & (xx < y_max) & ~nan_mask_z]
+                    zz_dr_neg = zz[(xx < -y_min) & (xx > -y_max) & ~nan_mask_z,:]
+                    xx_dr_neg = xx[(xx < -y_min) & (xx > -y_max) & ~nan_mask_z]
+
+                    if ((len(yy_pos) < 3) | (len(yy_neg) < 3) | (len(xx_pos) < 3)):
+                        slopes_pos_dr.append(np.nan)
+                        slopes_neg_dr.append(np.nan)
+                        slopes_pos_dr_err.append(np.nan)
+                        slopes_neg_dr_err.append(np.nan)
+
+                        intercept_pos_dr.append(np.nan)
+                        intercept_neg_dr.append(np.nan)
+                        intercept_pos_dr_err.append(np.nan)
+                        intercept_neg_dr_err.append(np.nan)
+                    else:
+                        XX_pos = sm.add_constant(xx_dr_pos)
+                        res_pos = sm.RLM(zz_dr_pos[:,1], XX_pos, M=sm.robust.norms.HuberT()).fit()
+                        XX_neg = sm.add_constant(xx_dr_neg)
+                        res_neg = sm.RLM(zz_dr_neg[:,1], XX_neg, M=sm.robust.norms.HuberT()).fit()
+
+                        # res_pos_lo = sm.RLM(zz_dr_pos[:,0], XX_pos, M=sm.robust.norms.HuberT()).fit()
+                        # res_neg_lo = sm.RLM(zz_dr_neg[:,0], XX_neg, M=sm.robust.norms.HuberT()).fit()
+                        # res_pos_hi = sm.RLM(zz_dr_pos[:,2], XX_pos, M=sm.robust.norms.HuberT()).fit()
+                        # res_neg_hi = sm.RLM(zz_dr_neg[:,2], XX_neg, M=sm.robust.norms.HuberT()).fit()
+                    
+                        slopes_pos_dr.append(res_pos.params[1])
+                        slopes_neg_dr.append(res_neg.params[1])
+                        slopes_pos_dr_err.append(res_pos.bse[1])
+                        slopes_neg_dr_err.append(res_neg.bse[1])
+                    
+                        intercept_pos_dr.append(res_pos.params[0])
+                        intercept_neg_dr.append(res_neg.params[0])
+                        intercept_pos_dr_err.append(res_pos.bse[0])
+                        intercept_neg_dr_err.append(res_neg.bse[0])
+
+                if fig_names is not None:
+                    figure_name = "{0}_{1}.png".format(fig_names, ell2)
+
+                    if xlim is None:
+                        xlim = np.array([-0.9, 0.9])
+                    if ylim is None:
+                        ylim = np.array([-4.6, 3.2])
+
+                    fig = plt.figure()
+                    ax = fig.add_subplot(111)
+                    ax2 = ax.twiny()
+
+
+                    ax.scatter(xx, 
+                               yy, 
+                               color ="k", 
+                               alpha = 0.8)
+                    if deredden:
+                        ax.scatter(xx, 
+                                   zz[:,1], 
+                                   marker = "*",
+                                   color ="grey", 
+                                   alpha = 0.8)
+
+
+                    ax.set_xlabel(r"$\tan$(b)", fontsize= 12)
+                    ax.set_ylabel(r"$\log$($H\alpha$ Intensity / R)", fontsize= 12)
+
+                    ax.set_title(r"${0:.1f} < l < {1:.1f}$".format(data["GAL-LON"][masks[ell2]].min(), 
+                                                                   data["GAL-LON"][masks[ell2]].max()), 
+                                 fontsize = 14)
+
+                    ax2.plot(np.degrees(np.arctan(xlim)), 
+                             np.log([0.1,0.1]), ls = ":", lw = 1, 
+                            color = "k", label = "0.1 R")
+                    ax2.fill_between([-min_lat.value, min_lat.value], [ylim[0], ylim[0]], [ylim[1], ylim[1]],
+                                    color = pal[1], 
+                                    alpha = 0.1, 
+                                    label = r"$|b| < 5\degree$")
+
+                    line_xx = np.linspace(y_min, y_max, 10)
+                    line_yy_pos = slopes_pos[-1] * line_xx + intercept_pos[-1]
+                    line_yy_neg = slopes_neg[-1] * -line_xx + intercept_neg[-1]
+                    ax.plot(line_xx, line_yy_pos, color = "r", lw = 3, alpha = 0.9, 
+                            label = r"$H_{{n_e^2}} = {0:.2f} D$".format(1/-slopes_pos[-1]))
+                    ax.plot(-line_xx, line_yy_neg, color = "b", lw = 3, alpha = 0.9, 
+                            label = r"$H_{{n_e^2}} = {0:.2f} D$".format(1/slopes_neg[-1]))
+
+                    if deredden:
+                        line_yy_pos_dr = slopes_pos_dr[-1] * line_xx + intercept_pos_dr[-1]
+                        line_yy_neg_dr = slopes_neg_dr[-1] * -line_xx + intercept_neg_dr[-1]
+                        ax.plot(line_xx, line_yy_pos_dr, color = "r", lw = 3, alpha = 0.9, ls = "--", 
+                                label = r"Dered: $H_{{n_e^2}} = {0:.2f} D$".format(1/-slopes_pos_dr[-1]))
+                        ax.plot(-line_xx, line_yy_neg_dr, color = "b", lw = 3, alpha = 0.9,  ls = "--", 
+                                label = r"Dered: $H_{{n_e^2}} = {0:.2f} D$".format(1/slopes_neg_dr[-1]))
+
+                    
+                    
+                    
+
+                    ax.set_xlim(xlim)
+                    ax.set_ylim(ylim)
+
+                    ax2.set_xlabel(r"$b$ (deg)", fontsize = 12)
+                    ax2.set_xlim(np.degrees(np.arctan(xlim)))
+
+                    ax.legend(fontsize = 12, loc = 1)
+                    ax2.legend(fontsize = 12, loc = 2)
+
+                    plt.tight_layout()
+
+                    plt.savefig(figure_name, dpi = 300)
+                    del(fig)
+                    plt.close()
+
             else:
                 if deredden:
-                    zz_dr_pos = zz[(xx > y_min) & (xx < y_max) & ~nan_mask_z]
+                    zz_dr_pos = zz[(xx > y_min) & (xx < y_max) & ~nan_mask_z, :]
                     xx_dr_pos = xx[(xx > y_min) & (xx < y_max) & ~nan_mask_z]
-                    zz_dr_neg = zz[(xx < -y_min) & (xx > -y_max) & ~nan_mask_z]
+                    zz_dr_neg = zz[(xx < -y_min) & (xx > -y_max) & ~nan_mask_z,:]
                     xx_dr_neg = xx[(xx < -y_min) & (xx > -y_max) & ~nan_mask_z]
                     def slope_int_estimator_pos_dr(inds, 
-                        YY = zz_dr_pos,
+                        YY = zz_dr_pos[:,1],
                         XX = xx_dr_pos):
                         """
                         estimate slope using sm.RLM
@@ -492,7 +713,7 @@ def fit_scale_heights(data, masks, min_lat = None, max_lat = None,
                         return res.params
 
                     def slope_int_estimator_neg_dr(inds, 
-                        YY = zz_dr_neg,
+                        YY = zz_dr_neg[:,1],
                         XX = xx_dr_neg):
                         """
                         estimate slope using sm.RLM
@@ -528,8 +749,8 @@ def fit_scale_heights(data, masks, min_lat = None, max_lat = None,
                     return res.params
                 
 
-                boot_pos = bootstrap(np.arange(len(yy_pos)), func = slope_int_estimator_pos, n_boot = n_boot)
-                boot_neg = bootstrap(np.arange(len(yy_neg)), func = slope_int_estimator_neg, n_boot = n_boot)
+                boot_pos = sea_bootstrap(np.arange(len(yy_pos)), func = slope_int_estimator_pos, n_boot = n_boot)
+                boot_neg = sea_bootstrap(np.arange(len(yy_neg)), func = slope_int_estimator_neg, n_boot = n_boot)
                 
                 try:
                     slopes_pos.append(np.mean(boot_pos[:,1], axis = 0))
@@ -555,8 +776,8 @@ def fit_scale_heights(data, masks, min_lat = None, max_lat = None,
 
 
                 if deredden:
-                    boot_pos_dr = bootstrap(np.arange(len(zz_dr_pos)), func = slope_int_estimator_pos_dr, n_boot = n_boot)
-                    boot_neg_dr = bootstrap(np.arange(len(zz_dr_neg)), func = slope_int_estimator_neg_dr, n_boot = n_boot)
+                    boot_pos_dr = sea_bootstrap(np.arange(len(zz_dr_pos)), func = slope_int_estimator_pos_dr, n_boot = n_boot)
+                    boot_neg_dr = sea_bootstrap(np.arange(len(zz_dr_neg)), func = slope_int_estimator_neg_dr, n_boot = n_boot)
 
                     slopes_pos_dr.append(np.mean(boot_pos_dr[:,1], axis = 0))
                     slopes_neg_dr.append(np.mean(boot_neg_dr[:,1], axis = 0))
@@ -588,7 +809,8 @@ def fit_scale_heights(data, masks, min_lat = None, max_lat = None,
                                alpha = 0.8)
                     if deredden:
                         ax.scatter(xx, 
-                                   zz, 
+                                   zz[:,1], 
+                                   marker = "*",
                                    color ="grey", 
                                    alpha = 0.8)
 
@@ -707,11 +929,21 @@ def fit_scale_heights(data, masks, min_lat = None, max_lat = None,
         smoothed_slope_neg_ha = np.zeros((3,len(results["smoothed_longitude"])))
         smoothed_slope_pos_ha_dr = np.zeros((3,len(results["smoothed_longitude"])))
         smoothed_slope_neg_ha_dr = np.zeros((3,len(results["smoothed_longitude"])))
+        smoothed_intercept_pos_ha = np.zeros((3,len(results["smoothed_longitude"])))
+        smoothed_intercept_neg_ha = np.zeros((3,len(results["smoothed_longitude"])))
+        smoothed_intercept_pos_ha_dr = np.zeros((3,len(results["smoothed_longitude"])))
+        smoothed_intercept_neg_ha_dr = np.zeros((3,len(results["smoothed_longitude"])))
         for ell,lon in enumerate(results["smoothed_longitude"]):
             smoothed_slope_pos_ha[:,ell] = np.nanpercentile(np.array(slopes_pos)[(median_longitude <= lon + smoothed_width.value/2) & 
                                                              (median_longitude > lon - smoothed_width.value/2)], 
                                                (10, 50, 90))
             smoothed_slope_neg_ha[:,ell] = np.nanpercentile(np.array(slopes_neg)[(median_longitude <= lon + smoothed_width.value/2) & 
+                                                             (median_longitude > lon - smoothed_width.value/2)], 
+                                               (10, 50, 90))
+            smoothed_intercept_pos_ha[:,ell] = np.nanpercentile(np.array(intercept_pos)[(median_longitude <= lon + smoothed_width.value/2) & 
+                                                             (median_longitude > lon - smoothed_width.value/2)], 
+                                               (10, 50, 90))
+            smoothed_intercept_neg_ha[:,ell] = np.nanpercentile(np.array(intercept_neg)[(median_longitude <= lon + smoothed_width.value/2) & 
                                                              (median_longitude > lon - smoothed_width.value/2)], 
                                                (10, 50, 90))
             if deredden:
@@ -721,12 +953,22 @@ def fit_scale_heights(data, masks, min_lat = None, max_lat = None,
                 smoothed_slope_neg_ha_dr[:,ell] = np.nanpercentile(np.array(slopes_neg_dr)[(median_longitude <= lon + smoothed_width.value/2) & 
                                                                  (median_longitude > lon - smoothed_width.value/2)], 
                                                    (10, 50, 90))
+                smoothed_intercept_pos_ha_dr[:,ell] = np.nanpercentile(np.array(intercept_pos_dr)[(median_longitude <= lon + smoothed_width.value/2) & 
+                                                                 (median_longitude > lon - smoothed_width.value/2)], 
+                                                   (10, 50, 90))
+                smoothed_intercept_neg_ha_dr[:,ell] = np.nanpercentile(np.array(intercept_neg_dr)[(median_longitude <= lon + smoothed_width.value/2) & 
+                                                                 (median_longitude > lon - smoothed_width.value/2)], 
+                                                   (10, 50, 90))
 
         results["smoothed_slopes_pos"] = smoothed_slope_pos_ha
         results["smoothed_slopes_neg"] = smoothed_slope_neg_ha
+        results["smoothed_intercepts_pos"] = smoothed_intercept_pos_ha
+        results["smoothed_intercepts_neg"] = smoothed_intercept_neg_ha
         if deredden:
             results["smoothed_slopes_pos_dr"] = smoothed_slope_pos_ha_dr
             results["smoothed_slopes_neg_dr"] = smoothed_slope_neg_ha_dr
+            results["smoothed_intercepts_pos_dr"] = smoothed_intercept_pos_ha_dr
+            results["smoothed_intercepts_neg_dr"] = smoothed_intercept_neg_ha_dr
 
         
 
