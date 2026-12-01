@@ -1,6 +1,6 @@
 [build-system]
 requires = [
-  "setuptools>=62.1",
+  "setuptools>=77.0.3",
   "setuptools_scm[toml]>=8.0.0",
   "wheel",]
 build-backend = "setuptools.build_meta"
@@ -10,15 +10,25 @@ name = "whampy"
 description = "Python Package to Interact with, Visualize, and Analyze the Wisconsin H-Alpha Mapper - Sky Survey"
 requires-python = ">=3.9"
 readme = { file = "README.rst", content-type = "text/x-rst" }
-license = { file = "LICENSE.rst" }
-dependencies = ["astropy","numpy","matplotlib","scipy","seaborn"]
+license = "BSD-3-Clause"
+license-files = ["LICENSE.rst"]
+dependencies = ["astropy","numpy","matplotlib","scipy","seaborn","pandas"]
 dynamic = ["version"]
 
 [project.optional-dependencies]
+all = [
+    "spectral-cube",
+    "regions",
+    "cartopy",
+    "extinction",
+    "dustmaps",
+    "lmfit",
+    "statsmodels",
+]
 test = [
     "pytest",
-    "pytest-doctestplus",
     "pytest-cov",
+    "pytest-mpl",
 ]
 docs = [
     "sphinx",
@@ -40,11 +50,9 @@ version_file = "whampy/version.py"
 [tool.pytest.ini_options]
 testpaths = [
   "whampy",
-  "docs",
 ]
-doctest_plus = "enabled"
-text_file_format = "rst"
-addopts = "--doctest-rst"
+# The examples in docs/ are illustrative (IPython magics, placeholder file
+# names) rather than runnable doctests, so they are not collected.
 norecursedirs = ["whampy[\\/]_dev"]
 
 [tool.coverage.run]

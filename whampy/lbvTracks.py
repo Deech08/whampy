@@ -9,7 +9,7 @@ from scipy.interpolate import interp1d
 
 try:
     from spectral_cube import SpectralCube
-except ModuleNotFoundError:
+except ImportError:
     # Error handling
     pass
 

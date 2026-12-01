@@ -184,17 +184,20 @@ def compute_transmissions(directory, lines = None, calibrator = None, plot = Fal
                 exec("""def linear_model(airmass, 
                                 slope, 
                                 y_int_{0}, masks = None):
+                    masks = np.asarray(masks, dtype = bool)
                     return np.array(airmass[masks[0]] * slope + y_int_{0})
                 """.format(calibs[0]), globals())
             elif n_calib ==2:
                 exec("""def linear_model(airmass,
                                 slope, 
                                 y_int_{0}, y_int_{1}, masks = None):
+                    masks = np.asarray(masks, dtype = bool)
                     return np.array([airmass[masks[0]] * slope + y_int_{0}, 
                                      airmass[masks[1]] * slope + y_int_{1}])
                 """.format(calibs[0], calibs[1]), globals())
             elif n_calib ==3:
                 exec("""def linear_model(airmass, slope, y_int_{0}, y_int_{1}, y_int_{2}, masks = None):
+                    masks = np.asarray(masks, dtype = bool)
                     return np.hstack([airmass[masks[0]] * slope + y_int_{0}, 
                                      airmass[masks[1]] * slope + y_int_{1}, 
                                      airmass[masks[2]] * slope + y_int_{2}])
@@ -203,6 +206,7 @@ def compute_transmissions(directory, lines = None, calibrator = None, plot = Fal
                 exec("""def linear_model(airmass, 
                                 slope, 
                                 y_int_{0}, y_int_{1}, y_int_{2}, y_int_{3}, masks = None):
+                    masks = np.asarray(masks, dtype = bool)
                     return np.array([airmass[masks[0]] * slope + y_int_{0}, 
                                      airmass[masks[1]] * slope + y_int_{1}, 
                                      airmass[masks[2]] * slope + y_int_{2}, 
@@ -212,6 +216,7 @@ def compute_transmissions(directory, lines = None, calibrator = None, plot = Fal
                 exec("""def linear_model(airmass,
                                 slope, 
                                 y_int_{0}, y_int_{1}, y_int_{2}, y_int_{3}, y_int_{4}, masks = None):
+                    masks = np.asarray(masks, dtype = bool)
                     return np.array([airmass[0] * slope + y_int_{0}, 
                                      airmass[1] * slope + y_int_{1}, 
                                      airmass[2] * slope + y_int_{2}, 
@@ -225,15 +230,15 @@ def compute_transmissions(directory, lines = None, calibrator = None, plot = Fal
             
             params = linModel.make_params(slope = -0.15)
             for param in params.keys():
-                if "g300" in param:
+                if "g300" in param.lower():
                     params[param].value = 6.6
-                elif "g194" in param:
+                elif "g194" in param.lower():
                     params[param].value = 5.1
-                elif "spica" in param:
+                elif "spica" in param.lower():
                     params[param].value = 4.25
-                elif "lori" in param:
+                elif "lori" in param.lower():
                     params[param].value = 7.5
-                elif "zeta" in param:
+                elif "zeta" in param.lower():
                     params[param].value = 8.1
                     
 

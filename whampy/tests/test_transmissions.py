@@ -16,21 +16,30 @@ def test_basic():
 	Basic transmission Calculation test
 	"""
 
-	transmissions_1 = compute_transmissions(cal_directory)
+	transmissions_1 = compute_transmissions(cal_directory, simultaneous = False)
 	transmissions_2 = compute_transmissions(cal_directory, 
-		lines = ["ha", "nii"], calibrator = ["G300_0"], plot = True)
+		lines = ["ha", "nii"], calibrator = ["G300_0"], plot = True, simultaneous = False)
 
 	assert np.allclose(transmissions_1["ha"]["g300_0"]["SLOPE_THEIL"], 
 		transmissions_2["ha"]["G300_0"]["SLOPE_THEIL"])
+
+def test_simultaneous():
+	"""
+	Simultaneous fit (the default) returns one table per line
+	"""
+	transmissions = compute_transmissions(cal_directory)
+	transmissions_upper = compute_transmissions(cal_directory, calibrator = ["G300_0"])
+	assert np.isfinite(transmissions["ha"]["slope"][0])
+	assert np.allclose(transmissions["ha"]["slope"], transmissions_upper["ha"]["slope"])
 
 def test_string_inputs():
 	"""
 	Basic transmission Calculation test with string input
 	"""
 
-	transmissions_1 = compute_transmissions(cal_directory)
+	transmissions_1 = compute_transmissions(cal_directory, simultaneous = False)
 	transmissions_2 = compute_transmissions(cal_directory, 
-		lines = "ha", calibrator = "G300_0", plot = True)
+		lines = "ha", calibrator = "G300_0", plot = True, simultaneous = False)
 
 	assert np.allclose(transmissions_1["ha"]["g300_0"]["SLOPE_THEIL"], 
 		transmissions_2["ha"]["G300_0"]["SLOPE_THEIL"])

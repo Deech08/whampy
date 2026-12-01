@@ -9,6 +9,10 @@ class UnsupportedPythonError(Exception):
 if sys.version_info < tuple((int(val) for val in __minimum_python_version__.split('.'))):
     raise UnsupportedPythonError("whampy does not support Python < {}".format(__minimum_python_version__))
 
+try:
+    from .version import version as __version__
+except ImportError:
+    __version__ = ''
 
 from .skySurvey import *
 from .whampyTableMixin import *
